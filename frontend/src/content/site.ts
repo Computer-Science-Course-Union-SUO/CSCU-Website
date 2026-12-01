@@ -123,7 +123,7 @@ export const CONTRIBUTE = {
   pastTitle: 'Past project members',
   // Placeholder names; replace with real project members.
 
-  current: ['Hakim Rashid', 'AbdulHaady Oludare', 'Lucio De Musso', 'Paul Daoud', "Nathaniel Hawron", 'Dilpreet Seehra', 'Matthew Weisenburger'],
+  current: ['Hakim Rashid', 'AbdulHaady Oludare', 'Lucio De Musso', 'Paul Daoud', "Nathaniel Hawron", 'Dilpreet Seehra', 'Tommy (Jingsong) Guo', 'Kiefer Menard', 'Matthew Weisenburger'],
 
   past: ['Krish Khullar', 'Janhvi'],
 }

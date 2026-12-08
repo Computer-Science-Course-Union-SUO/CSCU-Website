@@ -1,6 +1,10 @@
-# Production overrides. Use together with the base file:
+# Production-mirror overrides. Use together with the base file:
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
-# The base file stays the dev setup (live reload, source bind mounts).
+# The base file stays the dev setup (live reload, source bind mounts). This
+# override builds the prod images (compiled Next.js standalone server, JRE +
+# boot JAR), runs the Spring "prod" profile, and keeps Postgres, Redis and
+# SeaweedFS off the host network: only the frontend and backend are published.
+# Before a real deployment, set every secret in .env (see .env.example).
 services:
   frontend:
     build:
@@ -11,7 +15,11 @@ services:
       NODE_ENV: production
     # `!reset` clears the base file's dev bind mounts.
     volumes: !reset []
-    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     # Scale for more concurrent users, e.g. `--scale frontend=3` behind a
     # reverse proxy / load balancer. Replicas share the Redis page cache.
     # (Remove the fixed host port from `ports` when scaling with replicas.)
@@ -21,5 +29,22 @@ services:
       context: ./backend
       target: prod
     image: cscu-backend:prod
+    environment:
+      # .env.example sets JAVA_ENV=dev; the prod image must run the prod profile.
+      JAVA_ENV: prod
     volumes: !reset []
-    restart: unless-stopped
+    healthcheck:
+      start_period: 60s
+
+  ml-service:
+    image: cscu-ml-service:prod
+    volumes: !reset []
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  # Internal services: reachable by the app containers only.
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  seaweedfs-s3:
+    ports: !reset []

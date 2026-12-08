@@ -9,3 +9,7 @@
 *.sln
 *.sw?
 *.env
+
+# Python bytecode (ml_service)
+__pycache__/
+*.pyc

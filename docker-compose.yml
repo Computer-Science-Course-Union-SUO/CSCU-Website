@@ -1,23 +1,50 @@
 # /docker-compose.yml
-services:
-  # 1. Backend Service (SpringBoot)
+# Development stack (live reload, source bind mounts).
+#   docker compose up --build
+# Production mirror: add docker-compose.prod.yml (see that file / README).
+#
+# Every service loads .env.example first and then .env (optional), so a fresh
+# clone starts with working dev defaults and your .env overrides them.
+# Host ports can be changed in .env (NEXT_PORT, SPRING_PORT, ...).
 
+x-env: &default-env
+  env_file:
+    - path: .env.example
+    - path: .env
+      required: false
+
+services:
+  # 1. Backend Service (Spring Boot)
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
       target: dev
     image: cscu-backend:dev
-    env_file:
-      - .env
+    <<: *default-env
     ports:
-      - "${SPRING_PORT}:8000"
+      - "${SPRING_PORT:-8000}:8000"
     volumes:
       - ./backend:/app
       - gradle_cache:/root/.gradle
+      # Keep Gradle's project cache and build output inside Docker, so the
+      # container (root) doesn't leave root-owned files in your checkout.
+      - backend_gradle_project:/app/.gradle
+      - backend_build:/app/build
     depends_on:
-      - redis
-    restart: always
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs-s3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/api/v1/resources > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+    restart: unless-stopped
 
   # 2. Frontend Service (Next.js)
   frontend:
@@ -25,121 +52,150 @@ services:
       context: ./frontend
       target: dev
     image: cscu-frontend:dev
-    env_file:
-      - .env
+    <<: *default-env
     ports:
-      - "${NEXT_PORT}:3000"
+      - "${NEXT_PORT:-3000}:3000"
     volumes:
       - ./frontend:/app
       - /app/node_modules
+      - /app/.next
     depends_on:
-      - backend
-      - redis
-    restart: always
+      backend:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 3. ML Service (FastAPI)
+  ml-service:
+    build:
+      context: ./ml_service
+      dockerfile: DockerFile
+    image: cscu-ml-service:dev
+    <<: *default-env
+    ports:
+      - "${ML_PORT:-8001}:8000"
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./ml_service:/app
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
 
   redis:
     image: redis:alpine
-    container_name: redis-1
-    env_file:
-      - .env
+    <<: *default-env
     ports:
-      - "6379:6379"
+      - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
-    command: >
-      redis-server
-      --requirepass ${REDIS_PASSWORD}
+    # Password comes from the container env (.env.example / .env).
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
-    container_name: postgres-1
-    restart: always
-    env_file:
-      - .env
+    <<: *default-env
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
-      - /var/lib/postgresql/data
-      - ./infrastructure/postgreSQL/seed:/docker-entrypoint-initdb.d
+      # Named volume so your dev data survives `docker compose down`.
+      # Reset it (and re-run the seed scripts) with `docker compose down -v`.
+      - pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgreSQL/seed:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 15s
-    networks:
-      - default
+    restart: unless-stopped
 
   seaweedfs-master:
     image: chrislusf/seaweedfs
-    container_name: seaweedfs-master
-    ports:
-      - "9333:9333"
-      - "19333:19333"
     command: "master -ip=seaweedfs-master -ip.bind=0.0.0.0"
     volumes:
       - seaweedfs_master_data:/data
-    restart: always
-    networks:
-      - default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status > /dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   seaweedfs-volume:
     image: chrislusf/seaweedfs
-    container_name: seaweedfs-volume
-    ports:
-      - "8080:8080"
-    command: 'volume -mserver="seaweedfs-master:9333" -ip.bind=0.0.0.0 -port=8080 -dir=/data -max=100'
+    command: 'volume -mserver="seaweedfs-master:9333" -ip=seaweedfs-volume -ip.bind=0.0.0.0 -port=8080 -dir=/data -max=100'
     depends_on:
-      - seaweedfs-master
+      seaweedfs-master:
+        condition: service_healthy
     volumes:
       - seaweedfs_volume_data:/data
-    restart: always
-    networks:
-      - default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/status > /dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   seaweedfs-filer:
     image: chrislusf/seaweedfs
-    container_name: seaweedfs-filer
-    ports:
-      - "8888:8888"
-    env_file:
-      - .env
+    <<: *default-env
     environment:
-      WEED_POSTGRES2_USERNAME: ${POSTGRES_USER}
-      WEED_POSTGRES2_PASSWORD: ${POSTGRES_PASSWORD}
-    command: 'filer -master="seaweedfs-master:9333" -ip.bind=0.0.0.0'
+      WEED_POSTGRES2_USERNAME: ${POSTGRES_USER:-myuser}
+      WEED_POSTGRES2_PASSWORD: ${POSTGRES_PASSWORD:-mypassword}
+    command: 'filer -master="seaweedfs-master:9333" -ip=seaweedfs-filer -ip.bind=0.0.0.0'
     depends_on:
       postgres:
         condition: service_healthy
       seaweedfs-volume:
-        condition: service_started
+        condition: service_healthy
     volumes:
-      - ./infrastructure/seaweedfs/filer.toml:/etc/seaweedfs/filer.toml
-    restart: always
-    networks:
-      - default
+      - ./infrastructure/seaweedfs/filer.toml:/etc/seaweedfs/filer.toml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8888 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   seaweedfs-s3:
     image: chrislusf/seaweedfs
-    container_name: seaweedfs-s3
+    <<: *default-env
+    # s3-entrypoint.sh fills S3_ACCESS_KEY / S3_SECRET_KEY into s3.json
+    # (SeaweedFS does not expand environment variables in its config).
+    entrypoint: ["/bin/sh", "/etc/seaweedfs/s3-entrypoint.sh"]
+    command: ["s3", "-filer=seaweedfs-filer:8888", "-ip.bind=0.0.0.0"]
     ports:
-      - "8333:8333"
-    command: 's3 -filer="seaweedfs-filer:8888" -ip.bind=0.0.0.0 -config=/etc/seaweedfs/s3.json'
+      - "${S3_HOST_PORT:-8333}:8333"
     volumes:
-      - ./infrastructure/seaweedfs/s3.json:/etc/seaweedfs/s3.json
+      - ./infrastructure/seaweedfs/s3.json:/etc/seaweedfs/s3.json.template:ro
+      - ./infrastructure/seaweedfs/s3-entrypoint.sh:/etc/seaweedfs/s3-entrypoint.sh:ro
     depends_on:
-      - seaweedfs-filer
-    restart: always
-    networks:
-      - default
+      seaweedfs-filer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
 volumes:
   gradle_cache:
+  backend_gradle_project:
+  backend_build:
   redis_data:
   pg_data:
   seaweedfs_master_data:
   seaweedfs_volume_data:
-
-networks:
-  default:
-    driver: bridge

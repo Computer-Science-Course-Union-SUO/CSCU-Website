@@ -1,0 +1,44 @@
+# Adds the dev container's "workspace" service to the root docker-compose.yml.
+# Paths are relative to the repository root (the first compose file's folder).
+# A separate project name keeps the dev container's services and volumes apart
+# from a plain `docker compose up` of the same checkout.
+name: cscu-devcontainer
+
+services:
+  workspace:
+    image: mcr.microsoft.com/devcontainers/base:ubuntu
+    command: sleep infinity
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
+    environment:
+      # Inside the dev container the backend runs in this same container.
+      API_BASE_URL: http://localhost:8000/api/v1
+    volumes:
+      - .:/workspaces/CSCU-Website:cached
+      # Keep dependencies in Docker volumes: faster than bind mounts on
+      # Windows/macOS and they survive container rebuilds.
+      - devcontainer_node_modules:/workspaces/CSCU-Website/frontend/node_modules
+      - devcontainer_gradle:/home/vscode/.gradle
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs-s3:
+        condition: service_healthy
+
+  # The services are reached over the compose network (postgres, redis,
+  # seaweedfs-s3), so they don't need host ports inside the dev container.
+  # This also avoids clashes with anything already running on your machine.
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  seaweedfs-s3:
+    ports: !reset []
+
+volumes:
+  devcontainer_node_modules:
+  devcontainer_gradle:

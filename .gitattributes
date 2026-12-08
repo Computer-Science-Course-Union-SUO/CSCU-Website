@@ -1,0 +1,6 @@
+# Shell scripts and container config are executed inside Linux containers;
+# keep LF line endings even on Windows checkouts (core.autocrlf=true).
+*.sh text eol=lf
+.devcontainer/** text eol=lf
+infrastructure/** text eol=lf
+.env.example text eol=lf

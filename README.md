@@ -70,24 +70,50 @@ CC-Website/
 
 ## Getting Started
 
-### Prerequisites
+There are three ways to run the project. All of them only need Docker; the dev container also needs VS Code or Cursor (or a browser, with Codespaces).
 
-- Docker and Docker Compose
-- Node.js 20+ and Java 25 (only if running outside Docker)
+| Option | Use it for | Command |
+| --- | --- | --- |
+| **Dev container** | Day-to-day development with no local Java/Node installs | "Reopen in Container" |
+| **Docker Compose (dev)** | Running the whole stack with live reload | `docker compose up --build` |
+| **Docker Compose (prod mirror)** | Checking the app the way it will be deployed | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build` |
 
 ### Setup
 
 ```bash
-git clone https://github.com/Coding-Club-SUO/CC-Website.git
-cd CC-Website
-cp .env.example .env     # then fill in the values
+git clone https://github.com/Computer-Science-Course-Union-SUO/CSCU-Website.git
+cd CSCU-Website
+cp .env.example .env     # optional for local dev: compose falls back to .env.example
 ```
+
+`.env.example` holds working **local-dev** defaults, and every compose service reads it before your `.env`, so a fresh clone starts as-is. Put your own values (and any real secrets) in `.env`, which is gitignored. Secrets are never written into `application.properties`; it reads them from the environment.
 
 The `main` branch is protected. Push to a separate branch and open a pull request; it must be approved before merging.
 
 ---
 
-## Development (Docker)
+## Dev Container (VS Code, Cursor, Codespaces)
+
+The dev container gives everyone the same toolchain: **Java 25** (Temurin, used through the Gradle wrapper), **Node 20** (same as the Dockerfiles), the Docker CLI and `gh`. Postgres, Redis and SeaweedFS start next to it automatically, and the recommended extensions (Java, Spring Boot, Gradle, ESLint, Prettier, Docker, Python) are installed. On first start it creates `.env`, runs `npm ci` in `frontend/` and downloads the backend's Gradle dependencies.
+
+**VS Code / Cursor:** install Docker (Docker Desktop on Windows/macOS) and the *Dev Containers* extension, open the repo, then run **Dev Containers: Reopen in Container** (F1 / Ctrl+Shift+P). The first build takes a few minutes.
+
+**GitHub Codespaces:** on GitHub, click **Code → Codespaces → Create codespace on <branch>**.
+
+Then, in the container's terminal:
+
+```bash
+cd backend && ./gradlew bootRun     # API at http://localhost:8000
+cd frontend && npm run dev          # site at http://localhost:3000 (second terminal)
+```
+
+(If `./gradlew` says permission denied, which can happen on a Windows checkout, use `bash ./gradlew bootRun`.)
+
+Ports 3000 and 8000 are forwarded to your machine. Inside the container the services are reached by name (`postgres`, `redis`, `seaweedfs-s3`), and they don't take any host ports, so they won't clash with anything already running on your machine. Config lives in `.devcontainer/` (`devcontainer.json`, `docker-compose.devcontainer.yml`, `setup.sh`).
+
+---
+
+## Development (Docker Compose)
 
 Development images watch for file changes: the source folders are mounted into the containers.
 
@@ -96,8 +122,10 @@ docker compose up --build
 ```
 
 - **Frontend** (`cscu-frontend:dev`): `next dev` with hot reload, at <http://localhost:3000> (`NEXT_PORT`).
-- **Backend** (`cscu-backend:dev`): Gradle recompiles on save and Spring Boot DevTools restarts the app, at <http://localhost:8000> (`SPRING_PORT`).
-- Redis, PostgreSQL and SeaweedFS start alongside.
+- **Backend** (`cscu-backend:dev`): Gradle recompiles on save and Spring Boot DevTools restarts the app, at <http://localhost:8000> (`SPRING_PORT`). It waits until Postgres, Redis and SeaweedFS are healthy; the first start takes a minute or two while Gradle compiles.
+- **ML service** (`cscu-ml-service:dev`): FastAPI with reload, at <http://localhost:8001> (`ML_PORT`).
+- Redis, PostgreSQL and SeaweedFS start alongside. Postgres data is kept in the `pg_data` volume between runs; `docker compose down -v` resets it (and re-runs the seed scripts in `infrastructure/postgreSQL/seed`).
+- If a port is already taken on your machine, change it in `.env` (`NEXT_PORT`, `SPRING_PORT`, `ML_PORT`, `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `S3_HOST_PORT`).
 
 If you change dependencies, rebuild with `docker compose up --build -V` so the frontend `node_modules` volume is refreshed.
 
@@ -110,20 +138,21 @@ cd backend && ./gradlew build       # build and run backend tests
 cd frontend && npm run lint
 ```
 
-The frontend depends on the backend; run both together.
+The frontend depends on the backend; run both together. The backend reads its passwords and secrets from the environment, so load them first, e.g. `set -a; source ../.env; set +a` with `DB_HOST`, `REDIS_HOST` and `S3_PUBLIC_ENDPOINT` pointed at `localhost`.
 
 ---
 
-## Production (Docker)
+## Production mirror (Docker Compose)
 
-Production images do not watch files, contain no dev tooling, and run as a non-root user.
+Production images do not watch files, contain no dev tooling, and run as a non-root user. This stack mirrors how the app will be deployed:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 ```
 
-- **Frontend** (`cscu-frontend:prod`): compiled Next.js standalone server with a healthcheck.
-- **Backend** (`cscu-backend:prod`): JRE plus the built JAR, running with `JAVA_ENV=prod` (see `application-prod.properties`: SQL logging off, sample data seeding off, graceful shutdown). Requests use virtual threads, so one instance serves many concurrent users.
+- **Frontend** (`cscu-frontend:prod`): compiled Next.js standalone server with a healthcheck. Starts once the backend is healthy.
+- **Backend** (`cscu-backend:prod`): JRE plus the built JAR, always running with `JAVA_ENV=prod` (see `application-prod.properties`: SQL logging off, sample data seeding off, so `/api/v1/resources` starts empty; graceful shutdown). Requests use virtual threads, so one instance serves many concurrent users.
+- **Postgres, Redis and SeaweedFS are not published** on host ports in this mode; only the frontend (3000), backend (8000) and ML service (8001) are.
 - **Multiple users / scaling:** run more copies, e.g. `--scale frontend=3`, behind a load balancer. Frontend replicas share the rendered-page cache through Redis. Remove the fixed host port mapping when scaling.
 - **Redis is required** by the frontend; pages fail without it.
 
@@ -136,7 +165,7 @@ docker build --target dev  -t cscu-backend:dev   ./backend
 docker build --target prod -t cscu-backend:prod  ./backend
 ```
 
-Before a real deployment, replace every placeholder secret in `.env` and review `application.properties` (for example the dev `spring.security.user.password` and the SeaweedFS public endpoint).
+Before a real deployment, set every secret in `.env` to a real value (see `.env.example`) and set `S3_PUBLIC_ENDPOINT` to a URL browsers can reach.
 
 ---
 
@@ -150,22 +179,6 @@ docker compose logs -f backend       # follow backend logs
 docker compose logs -f frontend      # follow frontend logs
 docker compose restart backend       # restart one service
 ```
-
-## Accesing codebase with devcontainer
-
-### VS Code
-
-1. Make sure both docker and the Dev Containers extension are installed and running
-2. Open your cloned repository in VS Code
-3. Type (F1 or Ctrl+Shift+P) + Dev Containers: Reopen in Container
-
-### Github Codebases
-
-1. Click the green code button in the top right of the repository
-2. Select the codespaces branch
-3. click Create codespaces on ___ (either on main or on the curently selected branch)
-
----
 
 ## License
 

@@ -1,37 +1,69 @@
 {
-  "name": "CSCU Web Dev DevContainer",
-
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  // Dev container for VS Code / Cursor (Dev Containers) and GitHub Codespaces.
+  // The "workspace" container has the toolchain (Java 25 + Gradle wrapper,
+  // Node 20, Docker CLI). Postgres, Redis and SeaweedFS run next to it as
+  // services from the root docker-compose.yml, so the backend and frontend
+  // can be started inside the container with no local installs.
+  "name": "CSCU Website",
+  "dockerComposeFile": ["../docker-compose.yml", "docker-compose.devcontainer.yml"],
+  "service": "workspace",
+  "runServices": [
+    "workspace",
+    "postgres",
+    "redis",
+    "seaweedfs-master",
+    "seaweedfs-volume",
+    "seaweedfs-filer",
+    "seaweedfs-s3"
+  ],
+  "workspaceFolder": "/workspaces/CSCU-Website",
+  "shutdownAction": "stopCompose",
 
   "features": {
     "ghcr.io/devcontainers/features/java:1": {
+      // Matches build.gradle's toolchain and the backend Dockerfile.
       "version": "25",
+      "jdkDistro": "tem",
       "installMaven": false,
-      "installGradle": true
+      "installGradle": false
     },
-
     "ghcr.io/devcontainers/features/node:1": {
-      "version": "lts"
+      // Matches the node:20 images in frontend/Dockerfile (CI also tests 22).
+      "version": "20"
     },
-
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {
-      "version": "latest",
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
+      // Lets you run docker / docker compose (e.g. logs of the services)
+      // from the integrated terminal against the same Docker engine.
       "moby": false
-    }
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
   },
 
   "forwardPorts": [3000, 8000],
+  "portsAttributes": {
+    "3000": { "label": "Frontend (Next.js)", "onAutoForward": "notify" },
+    "8000": { "label": "Backend (Spring Boot)", "onAutoForward": "silent" }
+  },
 
   "customizations": {
     "vscode": {
       "extensions": [
         "vscjava.vscode-java-pack",
         "vmware.vscode-boot-dev-pack",
+        "vscjava.vscode-gradle",
         "dbaeumer.vscode-eslint",
         "esbenp.prettier-vscode",
-        "ms-azuretools.vscode-docker"
-      ]
+        "ms-azuretools.vscode-docker",
+        "ms-python.python",
+        "EditorConfig.EditorConfig"
+      ],
+      "settings": {
+        "java.import.gradle.wrapper.enabled": true,
+        "java.configuration.updateBuildConfiguration": "automatic"
+      }
     }
   },
+
+  "remoteUser": "vscode",
   "postCreateCommand": "bash .devcontainer/setup.sh"
 }
